@@ -1,0 +1,1601 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Buat semua file mod
+        run: |
+          mkdir -p parkourlive parkourlive/src/main/java/com/parkourlive parkourlive/src/main/resources
+          cat > parkourlive/build.gradle <<'EOF'
+          plugins {
+              id 'net.fabricmc.fabric-loom' version '1.17-SNAPSHOT'
+          }
+
+          version = '2.8.0'
+          group = 'com.parkourlive'
+
+          repositories {
+              mavenCentral()
+              // JitPack HANYA untuk library TikTok
+              maven {
+                  url = 'https://jitpack.io'
+                  content { includeGroupByRegex 'com\\.github\\.jwdeveloper.*' }
+              }
+          }
+
+          configurations {
+              bundle
+              implementation.extendsFrom bundle
+          }
+
+          dependencies {
+              bundle('com.github.jwdeveloper.TikTok-Live-Java:Client:1.11.8-Release') {
+                  exclude group: 'com.google.code.gson'
+                  exclude group: 'org.slf4j'
+              }
+              minecraft 'com.mojang:minecraft:26.2'
+              implementation 'net.fabricmc:fabric-loader:0.19.3'
+              implementation 'net.fabricmc.fabric-api:fabric-api:0.161.0+26.2'
+          }
+
+          java {
+              toolchain { languageVersion = JavaLanguageVersion.of(25) }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+              options.release = 25
+          }
+
+          // Masukkan library TikTok ke dalam jar mod
+          jar {
+              duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+              from { configurations.bundle.collect { it.isDirectory() ? it : zipTree(it) } }
+              exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'module-info.class'
+          }
+          EOF
+          cat > parkourlive/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2G
+          EOF
+          cat > parkourlive/settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'parkourlive'
+          EOF
+          cat > parkourlive/src/main/java/com/parkourlive/Actions.java <<'EOF'
+          package com.parkourlive;
+
+          /** Daftar aksi: id, nama di menu, perintah (yang diawali @ ditangani khusus). */
+          final class Actions {
+              static final String[][] ALL = {
+                      {"punch", "Punch", "@punch"},
+                      {"freeze", "Freeze", "@freeze"},
+                      {"shockwave", "Shockwave 3D (hanya pengirim gift)", "@shockwave"},
+                      {"heal", "Heal", "effect give @a minecraft:regeneration 8 2; effect give @a minecraft:absorption 15 1"},
+                      {"dash", "Dash", "effect give @a minecraft:speed 6 3; effect give @a minecraft:jump_boost 4 2"},
+                      {"slowmo", "Slow Motion", "effect give @a minecraft:slowness 5 1"},
+                      {"togglepunch", "Punch ON/OFF", "@togglepunch"},
+                      {"punchon", "Punch ON", "@punchon"},
+                      {"punchoff", "Punch OFF", "@punchoff"},
+                      {"naik1", "Naik 1 Lvl", "@level 1"},
+                      {"turun1", "Turun 1 Lvl", "@level -1"},
+                      {"naik10", "Naik 10 Lvl", "@level 10"},
+                      {"turun10", "Turun 10 Lvl", "@level -10"},
+                      {"reset", "Reset (60 dtk)", "@reset"},
+                      {"saveme", "Save Me", "@saveme"},
+                      {"instan", "Reset Instan", "@instan"},
+                      {"savereset", "Save Reset", "@savereset"},
+                      {"terbang", "Terbang", "effect give @a levitation 5 3; effect give @a slow_falling 12"},
+                      {"lompat", "Lompat", "effect give @a jump_boost 10 1"},
+                      {"cepat", "Cepat", "effect give @a speed 10 3"},
+                      {"lambat", "Lambat", "effect give @a slowness 5 2"},
+                      {"buta", "Buta", "effect give @a blindness 5"},
+                      {"perisai", "Perisai", "effect give @a resistance 30 4; effect give @a fire_resistance 30"},
+                      {"mati", "Mati", ""}};
+
+              static String icon(String id) {
+                  return switch (id) {
+                      case "punch" -> "diamond_sword";
+                      case "freeze" -> "snowball";
+                      case "shockwave" -> "wind_charge";
+                      case "heal" -> "golden_apple";
+                      case "dash" -> "feather";
+                      case "slowmo" -> "clock_00";
+                      case "togglepunch", "punchon" -> "redstone";
+                      case "punchoff" -> "barrier";
+                      case "naik1" -> "emerald";
+                      case "turun1" -> "redstone";
+                      case "naik10" -> "nether_star";
+                      case "turun10" -> "gunpowder";
+                      case "reset" -> "clock_00";
+                      case "saveme" -> "totem_of_undying";
+                      case "instan" -> "ender_pearl";
+                      case "savereset" -> "paper";
+                      case "terbang" -> "feather";
+                      case "lompat" -> "slime_ball";
+                      case "cepat" -> "golden_apple";
+                      case "lambat" -> "clay_ball";
+                      case "buta" -> "ink_sac";
+                      case "perisai" -> "iron_chestplate";
+                      default -> "stick";
+                  };
+              }
+
+              static int index(String id) {
+                  for (int i = 0; i < ALL.length; i++) {
+                      if (ALL[i][0].equals(id)) return i;
+                  }
+                  return ALL.length - 1;
+              }
+          }
+          EOF
+          cat > parkourlive/src/main/java/com/parkourlive/ParkourLive.java <<'EOF'
+          package com.parkourlive;
+
+          import io.github.jwdeveloper.tiktok.TikTokLive;
+          import io.github.jwdeveloper.tiktok.live.LiveClient;
+          import net.fabricmc.api.ModInitializer;
+          import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+          import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+          import net.fabricmc.loader.api.FabricLoader;
+          import net.minecraft.server.MinecraftServer;
+          import net.minecraft.server.level.ServerPlayer;
+
+          import java.io.IOException;
+          import java.nio.charset.StandardCharsets;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Properties;
+          import java.util.Queue;
+          import java.util.concurrent.ConcurrentLinkedQueue;
+
+          /** Menerima gift langsung dari TikTok LIVE lalu menjalankan perintah Minecraft. */
+          public class ParkourLive implements ModInitializer {
+              static ParkourLive instance;
+              static volatile String status = "Belum tersambung";
+              private volatile boolean enabled = true;
+              private volatile int generation;
+              private final Queue<String> commands = new ConcurrentLinkedQueue<>();
+              private final Properties config = new Properties();
+              private volatile LiveClient client;
+              private volatile boolean connecting;
+              private volatile boolean running;
+              private volatile String notice;
+              private long ticks;
+              private long startTick;
+              private long resetAt;
+              private long pauseAuto;
+              private long pausedAt = -1;
+              private long holdUntil;
+              private long freezeUntil;
+              static volatile int freezeSeconds = 5;
+              static volatile double punchStrength = 1.3;
+              static volatile boolean punch3dEnabled = true;
+              static volatile boolean punchOn = true;
+              static volatile long punchAt, popupAt;
+              static volatile String popupName = "", popupText = "";
+              private int punchHits;
+              static volatile String popupAction = "punch";
+              static volatile String popupGift = "", resetBy = "", resetGift = "", saveGift = "";
+              static volatile int resetSeconds;
+              static volatile int shield;
+              private static final int MAX_SHIELD = 10;
+              // Geseran posisi HUD: 0 level, 1 timer, 2 shield, 3 punch
+              static volatile int style; // 0 = Simpel, 1 = Pixel
+              static final int[] hudX = new int[4], hudY = new int[4];
+              // nama gift (huruf kecil) -> alamat foto gift dari TikTok
+              static final java.util.Map<String, String> giftUrls = new java.util.concurrent.ConcurrentHashMap<>();
+              private String streakKey = "";
+              private int streak = 1;
+              private long streakTick;
+              private boolean won;
+              private boolean finishArmed = true;
+              private int level;
+              // Titik spawn level 1-100 dari datapack map; "" = bagian lanjutan level sebelumnya
+              private static final String[] SPAWN = {
+                      "-137 52 853 270 0", "-117 52 855 235 0", "-95 57 864 235 0", "-74 54 864 245 0", "-53 52 856 270 0",
+                      "-32 57 857 270 0", "-12 60 849 270 0", "13 52 858 180 0", "31 59 865 235 0", "52 23 856 310 0",
+                      "57 41 875 0 0", "43 38 885 180 0", "27 52 875 180 0", "5 52 885 180 0", "-18 2 881 90 0",
+                      "-35 50 886 90 0", "-57 56 880 40 0", "-78 47 872 90 0", "-98 44 869 90 0", "-120 53 879 90 0",
+                      "-123 58 890 90 0", "-116 52 893 270 0", "-94 55 907 270 0", "-74 59 890 270 0", "-54 60 906 270 0",
+                      "-31 55 903 180 0", "-10 3 893 345 0", "9 48 895 230 0", "31 57 890 330 0", "53 52 896 305 0",
+                      "52 57 912 0 0", "49 20 920 90 0", "28 58 922 180 0", "7 55 925 90 0", "-20 52 914 110 0",
+                      "-35 55 910 45 0", "-57 56 912 45 0", "-77 42 924 55 0", "-98 60 915 90 0", "-122 52 926 140 0",
+                      "-137 58 932 0 0", "-115 59 935 0 0", "-96 60 948 270 0", "-74 35 945 270 0", "-53 60 933 315 0",
+                      "-32 7 934 270 0", "-12 54 942 295 0", "13 52 937 0 0", "31 41 937 270 0", "51 54 942 270 0",
+                      "53 57 952 0 0", "48 57 969 110 0", "23 52 955 0 0", "7 59 964 90 0", "-15 51 961 90 0",
+                      "-35 51 969 90 0", "-57 58 966 180 0", "-78 21 958 90 0", "-98 57 953 90 0", "-119 58 970 90 0",
+                      "-137 55 974 0 0", "-117 59 974 270 0", "-96 59 990 270 0", "-70 49 990 270 0", "-53 59 974 270 0",
+                      "-31 52 983 270 0", "-10 52 983 270 0", "8 59 991 270 0", "31 58 982 0 0", "52 58 983 0 0",
+                      "68 52 994 45 0", "", "28 44 1004 60 0", "1 23 1009 180 0", "-20 20 1008 160 0",
+                      "-41 43 997 0 0", "-56 58 1012 120 0", "-78 56 1013 110 0", "-98 54 995 90 0", "-120 59 1013 180 0",
+                      "-136 3 1019 270 0", "-115 48 1019 258 0", "-96 50 1030 240 0", "-75 18 1018 270 0", "-54 57 1016 350 0",
+                      "-32 59 1019 300 0", "-12 56 1016 270 0", "9 39 1016 305 0", "30 50 1022 270 0", "51 57 1015 270 0",
+                      "69 58 1036 0 0", "47 26 1041 90 0", "28 56 1036 90 0", "6 38 1046 135 0", "-14 57 1038 90 0",
+                      "-35 56 1038 90 0", "-57 54 1037 20 0", "-78 59 1055 90 0", "-100 58 1037 50 0", "",
+              };
+              private static final int MAX = 100;
+              static volatile String hudLevel = "", hudTime = "";
+
+              @Override
+              public void onInitialize() {
+                  instance = this;
+                  loadConfig();
+                  ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+                      ticks = 0;
+                      startTick = 0;
+                      resetAt = 0;
+                      pauseAuto = 100;
+                      pausedAt = -1;
+                      holdUntil = 0;
+                      freezeUntil = 0;
+                      level = 0;
+                      punchHits = 0;
+                      streakKey = "";
+                      streak = 1;
+                      won = false;
+                      resetSeconds = 0;
+                      running = true;
+                      commands.clear();
+                  });
+                  ServerTickEvents.END_SERVER_TICK.register(this::tick);
+                  ServerLifecycleEvents.SERVER_STOPPING.register(server -> disconnect());
+              }
+
+              private int repeat = 1;
+
+              private void tick(MinecraftServer server) {
+                  ticks++;
+                  if (ticks % 600 == 1 && enabled && client == null && !connecting) connect();
+
+                  var players = server.getPlayerList().getPlayers();
+                  if (players.isEmpty()) return;
+                  ServerPlayer player = players.get(0);
+                  String world = "save." + server.getWorldData().getLevelName() + ".";
+
+                  if (freezeUntil > ticks) {
+                      // Hentikan momentum setiap tick; efek Slowness/Jump Boost juga membatasi input pemain.
+                      for (ServerPlayer frozen : players) {
+                          frozen.setDeltaMovement(0.0, 0.0, 0.0);
+                          frozen.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket(frozen));
+                      }
+                  } else if (freezeUntil > 0) {
+                      freezeUntil = 0;
+                      title(server, "FREEZE SELESAI");
+                  }
+
+                  if (notice != null) {
+                      run(server, "tellraw @a {\"text\":\"" + notice + "\"}");
+                      notice = null;
+                  }
+                  if (resetAt > 0) {
+                      if (ticks >= resetAt) {
+                          resetAt = 0;
+                          reset(server, world);
+                      }
+                  }
+                  // Satu aksi tiap 4 tick supaya gift beruntun tidak bikin lag
+                  if (ticks % 4 == 0) {
+                      String next = commands.poll();
+                      if (next != null) {
+                          String[] part = next.split("\n");
+                          int count = part.length == 4 ? Integer.parseInt(part[3]) : 1;
+                          String sender = part.length >= 3 ? part[2] : "";
+                          boolean punch = part[0].equals("punch");
+                          popupGift = part.length >= 3 ? part[1] : "";
+                          streak = 1;
+                          // Gift level yang sama beruntun digabung jadi satu teleport
+                          repeat = 1;
+                          if (part[0].startsWith("naik") || part[0].startsWith("turun")) {
+                              while (repeat < 100 && next.equals(commands.peek())) {
+                                  commands.poll();
+                                  repeat++;
+                              }
+                              if (part.length >= 3) count = repeat;
+                          }
+                          if (part.length < 3) {
+                              popupName = "";
+                              popupAt = 0;
+                          } else if (!punch || punchOn) {
+                              combo(part[0], sender, count);
+                          }
+                          if (punch) {
+                              if (punchOn) punch(count);
+                          } else {
+                              perform(server, player, world, part[0], sender);
+                          }
+                          if (part.length == 3 && !punch && !part[0].equals("reset") && !part[0].equals("saveme")) popup(server, part[0], part[1], part[2]);
+                      }
+                  }
+                  if (ticks % 5 == 0) readLevel(server, player);
+                  punchOn = !get("punch").equals("off");
+                  resetSeconds = resetAt > 0 ? (int) ((resetAt - ticks + 19) / 20) : 0;
+                  if (ticks % 20 == 0) {
+                      saveGift = "";
+                      for (String gift : gifts()) {
+                          if (get("gift." + gift).equals("saveme")) saveGift = gift;
+                      }
+                  }
+                  if (ticks % 4 == 0 && punchHits > 0) {
+                      punchHits--;
+                      if (freezeUntil <= ticks) hit(server);
+                  }
+                  if (ticks % 10 == 0) finish(server, player);
+                  if (ticks % 2 == 0) {
+                      long t = (pausedAt >= 0 ? pausedAt : ticks) - startTick;
+                      long s = t / 20;
+                      hudLevel = "LVL " + level + "/" + MAX;
+                      hudTime = String.format(Locale.ROOT, "%d:%02d.%d", s / 60, s % 60, (t % 20) / 2);
+                  }
+              }
+
+              // Level = skor "Level" milik map (0 kalau masih di lobby)
+              private void readLevel(MinecraftServer server, ServerPlayer player) {
+                  if (ticks < holdUntil) return;
+                  double x = player.getX(), y = player.getY(), z = player.getZ();
+                  double[] goal = finishPoint();
+                  double fx = x - goal[0], fy = y - goal[1], fz = z - goal[2];
+                  if (fx * fx + fy * fy + fz * fz <= 400) {
+                      level = MAX;
+                      return;
+                  }
+                  var board = server.getScoreboard();
+                  var objective = board.getDisplayObjective(net.minecraft.world.scores.DisplaySlot.SIDEBAR);
+                  if (objective == null) return;
+                  var info = board.getPlayerScoreInfo(player, objective);
+                  level = info == null ? 0 : Math.max(0, Math.min(MAX, info.value()));
+              }
+
+              // Gift sama dari orang sama dalam 5 detik dihitung beruntun: II, III, dst.
+              private void combo(String action, String sender, int count) {
+                  String key = action + " " + sender;
+                  streak = !sender.isEmpty() && key.equals(streakKey) && ticks - streakTick < 100 ? streak + count : count;
+                  streakKey = key;
+                  streakTick = ticks;
+                  popupAction = action;
+                  popupName = sender;
+                  String label = Actions.ALL[Actions.index(action)][1].toUpperCase(Locale.ROOT);
+                  popupText = label + (streak > 10 ? " x" + streak : streak > 1 ? " " + roman(streak) : "");
+                  popupAt = System.currentTimeMillis();
+              }
+
+              private void punch(int count) {
+                  punchHits = Math.min(100, punchHits + count);
+              }
+
+              private void hit(MinecraftServer server) {
+                  punchAt = System.currentTimeMillis();
+                  double power = Math.max(0.2, Math.min(5.0, punchStrength));
+                  // Dorongan memakai velocity, jadi pemain tetap tertahan oleh tembok.
+                  for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                      double yaw = Math.toRadians(p.getYRot());
+                      p.setDeltaMovement(Math.sin(yaw) * power, Math.min(1.5, 0.25 + power * 0.2), -Math.cos(yaw) * power);
+                      p.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket(p));
+                      punchVisual3D(server, p);
+                  }
+                  run(server, "execute as @a at @s run playsound minecraft:entity.player.attack.knockback master @s");
+              }
+
+              /** Efek punch berada di dunia 3D, mengikuti arah pandang pemain; bukan gambar HUD. */
+              private void punchVisual3D(MinecraftServer server, ServerPlayer p) {
+                  if (!punch3dEnabled) return;
+                  double yaw = Math.toRadians(p.getYRot());
+                  double pitch = Math.toRadians(p.getXRot());
+                  double cp = Math.cos(pitch);
+                  double fx = -Math.sin(yaw) * cp;
+                  double fy = -Math.sin(pitch);
+                  double fz = Math.cos(yaw) * cp;
+                  double rx = Math.cos(yaw), rz = Math.sin(yaw);
+                  double ux = Math.sin(yaw) * Math.sin(pitch);
+                  double uy = Math.cos(pitch);
+                  double uz = -Math.cos(yaw) * Math.sin(pitch);
+                  double cx = p.getX() + fx * 0.9 + rx * 0.28;
+                  double cy = p.getY() + p.getEyeHeight() * 0.72 + fy * 0.9;
+                  double cz = p.getZ() + fz * 0.9 + rz * 0.28;
+
+                  // Lingkaran partikel 3D di depan kamera membentuk jejak kepalan tangan.
+                  for (int i = 0; i < 10; i++) {
+                      double a = Math.PI * 2.0 * i / 10.0;
+                      double r = 0.34;
+                      double x = cx + rx * Math.cos(a) * r + ux * Math.sin(a) * r;
+                      double y = cy + uy * Math.sin(a) * r;
+                      double z = cz + rz * Math.cos(a) * r + uz * Math.sin(a) * r;
+                      run(server, String.format(Locale.ROOT,
+                              "particle minecraft:crit %.3f %.3f %.3f 0 0 0 0 1 force", x, y, z));
+                  }
+                  run(server, String.format(Locale.ROOT,
+                          "particle minecraft:firework %.3f %.3f %.3f 0.22 0.22 0.22 0.04 16 force", cx, cy, cz));
+                  run(server, String.format(Locale.ROOT,
+                          "particle minecraft:sweep_attack %.3f %.3f %.3f 0.08 0.08 0.08 0 3 force", cx, cy, cz));
+              }
+
+              private void freeze(MinecraftServer server) {
+                  int seconds = Math.max(1, Math.min(60, freezeSeconds));
+                  freezeUntil = Math.max(ticks, freezeUntil) + seconds * 20L;
+                  int remaining = (int) Math.ceil((freezeUntil - ticks) / 20.0);
+                  run(server, "effect give @a minecraft:slowness " + remaining + " 255 true");
+                  for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                      p.setDeltaMovement(0.0, 0.0, 0.0);
+                      p.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket(p));
+                  }
+                  run(server, "execute at @a run particle minecraft:snowflake ~ ~1 ~ 0.6 0.8 0.6 0.03 22 force");
+                  run(server, "execute as @a at @s run playsound minecraft:block.glass.break master @s 0.7 1.6");
+                  title(server, "FREEZE " + remaining + " DETIK!");
+              }
+
+              private ServerPlayer findGiftSender(MinecraftServer server, String giftSender) {
+                  if (giftSender == null || giftSender.isBlank()) return null;
+                  String wanted = giftSender.trim();
+                  for (ServerPlayer online : server.getPlayerList().getPlayers()) {
+                      if (online.getGameProfile().name().equalsIgnoreCase(wanted)) return online;
+                  }
+                  return null;
+              }
+
+              private void shockwave(MinecraftServer server, ServerPlayer source) {
+                  double radius = 10.0;
+                  for (ServerPlayer target : server.getPlayerList().getPlayers()) {
+                      double dx = target.getX() - source.getX();
+                      double dz = target.getZ() - source.getZ();
+                      double distance = Math.sqrt(dx * dx + dz * dz);
+                      if (distance > radius) continue;
+                      double nx = distance < 0.001 ? Math.sin(Math.toRadians(source.getYRot())) : dx / distance;
+                      double nz = distance < 0.001 ? -Math.cos(Math.toRadians(source.getYRot())) : dz / distance;
+                      double strength = Math.max(0.7, punchStrength * 1.5) * (1.0 - distance / (radius * 1.5));
+                      target.setDeltaMovement(nx * strength, 0.45 + strength * 0.18, nz * strength);
+                      target.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket(target));
+                      run(server, String.format(Locale.ROOT,
+                              "particle minecraft:cloud %.3f %.3f %.3f 0.35 0.45 0.35 0.05 12 force",
+                              target.getX(), target.getY() + 0.8, target.getZ()));
+                  }
+                  run(server, "execute at @a run particle minecraft:sonic_boom ~ ~1 ~ 0 0 0 0 1 force");
+                  run(server, "execute as @a at @s run playsound minecraft:entity.warden.sonic_boom master @s 0.8 1.2");
+                  title(server, "SHOCKWAVE 3D!");
+              }
+
+              private static String roman(int n) {
+                  String[] ones = {"", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"};
+                  return "X".repeat(n / 10) + ones[n % 10];
+              }
+
+              // Titik menang: bawaan di pulau atas, atau tempat yang dipilih lewat "Set Finish di sini"
+              private double[] finishPoint() {
+                  String[] c = get("finish").split(" ");
+                  if (c.length < 3) return new double[] {-33.5, 153, 1130.5};
+                  return new double[] {Double.parseDouble(c[0]), Double.parseDouble(c[1]), Double.parseDouble(c[2])};
+              }
+
+              private void finish(MinecraftServer server, ServerPlayer player) {
+                  double ox = player.getX() + 192.5, oz = player.getZ() - 1047.5;
+                  if (ox * ox + oz * oz < 6400) run(server, "kill @e[type=minecraft:text_display,tag=pl_finish]");
+                  double[] p = finishPoint();
+                  double dx = player.getX() - p[0], dy = player.getY() - p[1], dz = player.getZ() - p[2];
+                  if (dx * dx + dz * dz > 6400) return;
+                  run(server, String.format(Locale.ROOT,
+                          "execute unless entity @e[type=minecraft:text_display,tag=pl_finish2,limit=1] run summon minecraft:text_display %.2f %.2f %.2f ",
+                          p[0], p[1] + 3.5, p[2])
+                          + "{Tags:[\"pl_finish2\"],billboard:\"center\",text:{text:\"FINISH\",color:\"gold\",bold:true},"
+                          + "transformation:{left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f],translation:[0f,0f,0f],scale:[4f,4f,4f]}}");
+                  for (int i = 0; i < 8; i++) {
+                      double a = Math.PI * i / 4;
+                      run(server, String.format(Locale.ROOT, "particle minecraft:wax_on %.2f %.2f %.2f 0 0 0 0 1 force",
+                              p[0] + 1.5 * Math.cos(a), p[1] + 0.2, p[2] + 1.5 * Math.sin(a)));
+                  }
+                  run(server, String.format(Locale.ROOT, "particle minecraft:end_rod %.2f %.2f %.2f 0.4 1.2 0.4 0.01 6 force",
+                          p[0], p[1] + 1.5, p[2]));
+                  boolean inside = dx * dx + dz * dz < 4 && dy > -3 && dy < 4;
+                  if (!inside) {
+                      finishArmed = true;
+                  } else if (finishArmed && !won) {
+                      won = true;
+                      if (pausedAt < 0) pausedAt = ticks;
+                      title(server, "FINISH!");
+                      run(server, "execute at @a run particle minecraft:totem_of_undying ~ ~1 ~ 1 1 1 0.5 40 force");
+                      run(server, "execute as @a at @s run playsound minecraft:ui.toast.challenge_complete master @s");
+                  }
+              }
+
+              private void perform(MinecraftServer server, ServerPlayer player, String world, String id, String giftSender) {
+                  // Setelah aksi, tunda auto level 3 detik supaya tidak mencatat tempat hasil lemparan
+                  pauseAuto = ticks + 60;
+                  if (id.equals("togglepunch")) {
+                      set("punch", punchOn ? "off" : "on");
+                      punchOn = !punchOn;
+                      punchHits = 0;
+                      return;
+                  }
+                  if (id.equals("setfinish")) {
+                      if (!player.onGround()) {
+                          title(server, "Berdiri di tanah dulu");
+                          return;
+                      }
+                      set("finish", position(player));
+                      finishArmed = false;
+                      run(server, "kill @e[type=minecraft:text_display,tag=pl_finish2]");
+                      title(server, "Finish dipindah ke sini");
+                      return;
+                  }
+                  if (id.equals("timer")) {
+                      if (pausedAt < 0) {
+                          pausedAt = ticks;
+                          title(server, "Timer berhenti");
+                      } else {
+                          startTick += ticks - pausedAt;
+                          pausedAt = -1;
+                          title(server, "Timer lanjut");
+                      }
+                      return;
+                  }
+                  String command = Actions.ALL[Actions.index(id)][2];
+                  if (command.equals("@punch")) {
+                      if (punchOn) {
+                          combo("punch", "", 1);
+                          punch(1);
+                      }
+                  } else if (command.equals("@freeze")) {
+                      freeze(server);
+                  } else if (command.equals("@shockwave")) {
+                      // Shockwave hanya mengenai pemain Minecraft yang nama akunnya
+                      // cocok dengan nama pengirim gift TikTok LIVE.
+                      ServerPlayer giftedPlayer = findGiftSender(server, giftSender);
+                      if (giftedPlayer == null) {
+                          title(server, "PENGIRIM GIFT TIDAK DITEMUKAN DI SERVER");
+                      } else {
+                          shockwave(server, giftedPlayer);
+                      }
+                  } else if (command.equals("@punchon") || command.equals("@punchoff")) {
+                      punchOn = command.equals("@punchon");
+                      set("punch", punchOn ? "on" : "off");
+                      if (!punchOn) punchHits = 0;
+                  } else if (command.startsWith("@level ")) {
+                      move(server, Integer.parseInt(command.substring(7)));
+                  } else if (command.equals("@reset")) {
+                      if (resetAt == 0) {
+                          resetAt = ticks + 1200;
+                          resetBy = popupName;
+                          resetGift = popupGift;
+                          run(server, "execute as @a at @s run playsound minecraft:block.bell.use master @s");
+                      }
+                  } else if (command.equals("@saveme")) {
+                      if (resetAt > 0) {
+                          resetAt = 0;
+                          title(server, "SELAMAT! Reset batal");
+                          run(server, "execute as @a at @s run playsound minecraft:item.totem.use master @s");
+                      }
+                  } else if (command.equals("@instan")) {
+                      resetAt = 0;
+                      reset(server, world);
+                  } else if (command.equals("@savereset")) {
+                      set(world + "rp", position(player));
+                      title(server, "Titik reset disimpan");
+                  } else {
+                      for (String part : command.split(";")) run(server, longer(part.trim()));
+                  }
+              }
+
+              // "effect give @a nama detik level": detik dikali jumlah beruntun (maks 5 menit)
+              private String longer(String command) {
+                  String[] w = command.split(" ");
+                  if (streak > 1 && w.length > 4 && w[0].equals("effect")) {
+                      w[4] = String.valueOf(Math.min(300, Integer.parseInt(w[4]) * streak));
+                  }
+                  return String.join(" ", w);
+              }
+
+              // Tengah layar: ikon, nama gift, dan nama pengirim berwarna
+              private void popup(MinecraftServer server, String action, String gift, String sender) {
+                  String[] colors = {"aqua", "yellow", "light_purple", "green", "gold", "red"};
+                  String color = colors[Math.floorMod(sender.hashCode(), colors.length)];
+                  String label = escape(gift + " - " + Actions.ALL[Actions.index(action)][1]);
+                  run(server, "title @a times 5 40 10");
+                  run(server, "title @a subtitle {\"text\":\"" + escape(sender) + "\",\"color\":\"" + color + "\"}");
+                  run(server, "title @a title {\"text\":\"" + label + "\"}");
+                  // Ditimpa versi berikon; kalau ikon tidak didukung, tulisan di atas tetap tampil
+                  run(server, "title @a title [{\"atlas\":\"minecraft:items\",\"sprite\":\"item/" + Actions.icon(action)
+                          + "\"},{\"text\":\" " + label + "\"}]");
+              }
+
+              private static String escape(String text) {
+                  StringBuilder out = new StringBuilder();
+                  for (char c : text.toCharArray()) {
+                      if (c == '"' || c == '\\') out.append('\\');
+                      if (c >= ' ') out.append(c);
+                  }
+                  return out.toString();
+              }
+
+              private void setShield(int value) {
+                  shield = Math.max(0, Math.min(MAX_SHIELD, value));
+                  set("shield", String.valueOf(shield));
+              }
+
+              private void actionbar(MinecraftServer server, String text) {
+                  run(server, "title @a actionbar {\"text\":\"" + text + "\"}");
+              }
+
+              private void move(MinecraftServer server, int step) {
+                  int times = repeat;
+                  if (step > 0) {
+                      // Naik yang melewati 99 berubah jadi shield
+                      int needed = level >= MAX - 1 ? 0 : (MAX - 1 - level + step - 1) / step;
+                      if (times > needed) {
+                          setShield(shield + times - needed);
+                          actionbar(server, "SHIELD " + shield + "/" + MAX_SHIELD);
+                          times = needed;
+                      }
+                  } else if (shield > 0) {
+                      int blocked = Math.min(shield, times);
+                      setShield(shield - blocked);
+                      times -= blocked;
+                      actionbar(server, "Ditahan SHIELD! Sisa " + shield);
+                      run(server, "execute as @a at @s run playsound minecraft:item.shield.block master @s");
+                  }
+                  if (times == 0) return;
+                  step *= times;
+                  int target = Math.max(1, Math.min(MAX - 1, level + step));
+                  if (SPAWN[target - 1].isEmpty()) target += step > 0 ? 1 : -1;
+                  goTo(server, target);
+                  title(server, "Level " + target + "/" + MAX);
+              }
+
+              // Skor map diisi langsung, karena beberapa titik spawn ada di luar area level
+              private void goTo(MinecraftServer server, int target) {
+                  run(server, "scoreboard players set @a level " + target);
+                  teleport(server, SPAWN[target - 1]);
+                  level = target;
+                  holdUntil = ticks + 10;
+              }
+
+              private void reset(MinecraftServer server, String world) {
+                  startTick = ticks;
+                  setShield(0);
+                  if (won) pausedAt = -1;
+                  won = false;
+                  if (pausedAt >= 0) pausedAt = ticks;
+                  String point = get(world + "rp");
+                  if (point.isEmpty()) {
+                      goTo(server, 1);
+                  } else {
+                      teleport(server, point);
+                      holdUntil = ticks + 10;
+                  }
+                  title(server, "RESET");
+              }
+
+              private void teleport(MinecraftServer server, String position) {
+                  run(server, "tp @a " + position);
+              }
+
+              private static String position(ServerPlayer p) {
+                  return String.format(Locale.ROOT, "%.2f %.2f %.2f %.1f %.1f",
+                          p.getX(), p.getY(), p.getZ(), p.getYRot(), p.getXRot());
+              }
+
+              private void title(MinecraftServer server, String text) {
+                  run(server, "title @a title {\"text\":\"" + text + "\"}");
+              }
+
+              private void run(MinecraftServer server, String command) {
+                  if (command.isEmpty()) return;
+                  server.getCommands().performPrefixedCommand(
+                          server.createCommandSourceStack().withSuppressedOutput(), command);
+              }
+
+              private void loadConfig() {
+                  // Aturan gift disimpan sebagai gift.<nama> = id aksi
+                  config.setProperty("username", "zyanxiters");
+                  config.setProperty("freeze.seconds", "5");
+                  config.setProperty("punch.strength", "1.3");
+                  config.setProperty("punch.3d", "on");
+                  Path file = FabricLoader.getInstance().getConfigDir().resolve("parkourlive.properties");
+                  try {
+                      if (Files.exists(file)) {
+                          try (var in = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                              config.load(in);
+                          }
+                      } else {
+                          try (var out = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
+                              config.store(out, "Parkour Live: nama gift = perintah");
+                          }
+                      }
+                      if (!get("rules").equals("2")) {
+                              config.stringPropertyNames().stream().filter(k -> k.startsWith("gift.")).toList()
+                                      .forEach(config::remove);
+                              String[][] defaults = {{"galaxy", "reset"}, {"watermelon love", "saveme"}, {"rose", "punch"},
+                                      {"rosa", "naik1"}, {"friendship necklace", "turun1"}, {"hand hearts", "naik10"},
+                                      {"hand heart", "naik10"}, {"mishka bear", "turun10"}, {"confetti", "togglepunch"},
+                                      {"whale diving", "instan"}};
+                              for (String[] rule : defaults) config.setProperty("gift." + rule[0], rule[1]);
+                              set("rules", "2");
+                          }
+                          // Alamat foto gift dari sambungan sebelumnya
+                      shield = number("shield");
+                      style = number("style");
+                      freezeSeconds = Math.max(1, Math.min(60, number("freeze.seconds")));
+                      punchStrength = decimal("punch.strength", 1.3, 0.2, 5.0);
+                      punch3dEnabled = !get("punch.3d").equalsIgnoreCase("off");
+                      for (int i = 0; i < 4; i++) {
+                          hudX[i] = number("hud.x" + i);
+                          hudY[i] = number("hud.y" + i);
+                      }
+                          for (String key : config.stringPropertyNames()) {
+                              if (key.startsWith("img.")) giftUrls.put(key.substring(4), get(key));
+                          }
+                      } catch (IOException e) {
+                      System.err.println("[ParkourLive] Gagal membaca config: " + e.getMessage());
+                  }
+              }
+
+              private int number(String key) {
+                  try {
+                      return Integer.parseInt(get(key));
+                  } catch (NumberFormatException e) {
+                      return 0;
+                  }
+              }
+
+              private double decimal(String key, double fallback, double min, double max) {
+                  try {
+                      return Math.max(min, Math.min(max, Double.parseDouble(get(key))));
+                  } catch (NumberFormatException e) {
+                      return fallback;
+                  }
+              }
+
+              private synchronized void connect() {
+                  String user = config.getProperty("username", "").trim();
+                  if (user.isEmpty()) {
+                      status = "Isi username dulu";
+                      return;
+                  }
+                  connecting = true;
+                  status = "Menyambungkan @" + user + "...";
+                  int mine = ++generation;
+                  Thread thread = new Thread(() -> {
+                      try {
+                          var builder = TikTokLive.newClient(user)
+                                  .onGift((c, event) -> {
+                                      if (mine != generation) return;
+                                      var picture = event.getGift().getPicture();
+                                      if (picture != null && picture.getLink() != null) {
+                                          giftUrls.put(clean(event.getGift().getName()).toLowerCase(Locale.ROOT), picture.getLink());
+                                      }
+                                      addGift(event.getGift().getName(), event.getCombo(),
+                                              event.getUser().getProfileName());
+                                  })
+                                  .onDisconnected((c, event) -> {
+                                      if (mine == generation) {
+                                          client = null;
+                                          status = "Terputus";
+                                      }
+                                  });
+                          LiveClient live;
+                          try {
+                              builder.configure(settings -> settings.setFetchGifts(true));
+                              live = builder.buildAndConnect();
+                          } catch (Exception e) {
+                              // Kalau daftar gift gagal diambil, tetap sambung tanpa daftar
+                              builder.configure(settings -> settings.setFetchGifts(false));
+                              live = builder.buildAndConnect();
+                          }
+                          saveGiftPictures(live);
+                          synchronized (this) {
+                              if (mine == generation && running) {
+                                  client = live;
+                                  status = "Terhubung @" + user;
+                                  notice = "[ParkourLive] Terhubung ke TikTok LIVE";
+                              } else {
+                                  live.disconnect();
+                              }
+                          }
+                      } catch (Throwable e) {
+                          System.err.println("[ParkourLive] Gagal terhubung: " + e);
+                          if (mine == generation) {
+                              status = "Gagal: " + e.getClass().getSimpleName();
+                              notice = "[ParkourLive] Belum terhubung. Pastikan sudah LIVE";
+                          }
+                      } finally {
+                          if (mine == generation) connecting = false;
+                      }
+                  }, "parkourlive-tiktok");
+                  thread.setDaemon(true);
+                  thread.start();
+              }
+
+              private synchronized void saveGiftPictures(LiveClient live) {
+                  try {
+                      for (var gift : live.getGiftManager().toList()) {
+                          var picture = gift.getPicture();
+                          if (picture == null || picture.getLink() == null || picture.getLink().isEmpty()) continue;
+                          String name = clean(gift.getName()).toLowerCase(Locale.ROOT);
+                          giftUrls.put(name, picture.getLink());
+                          // Hanya gift yang dipakai yang disimpan di file config
+                          if (config.containsKey("gift." + name)) config.setProperty("img." + name, picture.getLink());
+                      }
+                      save();
+                  } catch (Exception e) {
+                      System.err.println("[ParkourLive] Daftar foto gift gagal: " + e);
+                  }
+              }
+
+              private synchronized void drop() {
+                  generation++;
+                  connecting = false;
+                  LiveClient live = client;
+                  client = null;
+                  if (live != null) live.disconnect();
+                  status = "Belum tersambung";
+              }
+
+              private void disconnect() {
+                  running = false;
+                  drop();
+              }
+
+              // Dipakai oleh menu
+              String get(String key) {
+                  return config.getProperty(key, "");
+              }
+
+              void set(String key, String value) {
+                  config.setProperty(key, value);
+                  if (key.equals("freeze.seconds")) freezeSeconds = Math.max(1, Math.min(60, number(key)));
+                  if (key.equals("punch.strength")) punchStrength = decimal(key, 1.3, 0.2, 5.0);
+                  if (key.equals("punch.3d")) punch3dEnabled = !value.equalsIgnoreCase("off");
+                  save();
+              }
+
+              void connectAs(String user) {
+                  drop();
+                  enabled = true;
+                  set("username", user.trim().replace("@", ""));
+                  connect();
+              }
+
+              void stopConnection() {
+                  enabled = false;
+                  drop();
+              }
+
+              void queue(String action) {
+                  commands.add(action);
+              }
+
+              List<String> gifts() {
+                  List<String> list = new ArrayList<>();
+                  for (String key : config.stringPropertyNames()) {
+                      if (key.startsWith("gift.")) list.add(key.substring(5));
+                  }
+                  Collections.sort(list);
+                  return list;
+              }
+
+              void removeGift(String gift) {
+                  config.remove("gift." + gift);
+                  save();
+              }
+
+              private void save() {
+                  Path file = FabricLoader.getInstance().getConfigDir().resolve("parkourlive.properties");
+                  try (var out = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
+                      config.store(out, "Parkour Live: nama gift = perintah");
+                  } catch (IOException e) {
+                      System.err.println("[ParkourLive] Gagal menyimpan config: " + e.getMessage());
+                  }
+              }
+
+              private void addGift(String name, int combo, String sender) {
+                  // "*" berlaku untuk gift lain yang tidak ada di daftar
+                  String key = name.toLowerCase(Locale.ROOT);
+                  String action = config.getProperty("gift." + key,
+                          config.getProperty("gift.*"));
+                  if (action == null) return;
+                  int count = Math.max(1, Math.min(combo, 100));
+                  if (action.equals("punch")) {
+                      if (commands.size() < 500) commands.add("punch\n" + clean(name) + "\n" + clean(sender) + "\n" + count);
+                      return;
+                  }
+                  for (int i = 0; i < count && commands.size() < 500; i++) commands.add(action + "\n" + clean(name) + "\n" + clean(sender));
+              }
+
+              private static String clean(String text) {
+                  String s = text == null ? "" : text.replace('\n', ' ').trim();
+                  return s.isEmpty() ? "Penonton" : s;
+              }
+          }
+          EOF
+          cat > parkourlive/src/main/java/com/parkourlive/ParkourLiveClient.java <<'EOF'
+          package com.parkourlive;
+
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+          import net.minecraft.resources.Identifier;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.Items;
+          import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+          import net.fabricmc.fabric.api.client.screen.v1.Screens;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.screens.PauseScreen;
+          import net.minecraft.client.gui.components.Button;
+          import net.minecraft.network.chat.Component;
+
+          /** Menambah tombol "Parkour Live" di menu pause. */
+          public class ParkourLiveClient implements ClientModInitializer {
+              @Override
+              public void onInitializeClient() {
+                  HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("parkourlive", "hud"), (graphics, delta) -> {
+                      Minecraft mc = Minecraft.getInstance();
+                      if (mc.level == null || ParkourLive.hudTime.isEmpty()) return;
+                      String credit = "mod by Zyanxiters";
+                      graphics.text(mc.font, credit, (graphics.guiWidth() - mc.font.width(credit)) / 2,
+                              graphics.guiHeight() - 52, 0xFF55FFFF);
+                      String level = ParkourLive.hudLevel;
+                      String time = ParkourLive.hudTime;
+                      // Lebar: ikon 18 + teks + jarak 10 + ikon 18 + teks, lalu diperbesar 2x
+                      int total = 18 + mc.font.width(level) + 10 + 18 + mc.font.width(time);
+                      int x = (graphics.guiWidth() / 2 - total) / 2;
+                      int number = Integer.parseInt(level.substring(4, level.indexOf('/')).trim());
+                      if (number != shownLevel) {
+                          shownLevel = number;
+                          levelChangedAt = System.currentTimeMillis();
+                      }
+                      // Bingkai berkedip putih saat level berubah
+                      long flash = System.currentTimeMillis() - levelChangedAt;
+                      int gold = flash < 900 && flash / 150 % 2 == 0 ? 0xFFFFFFFF : 0xFFFFC020;
+                      if (ParkourLive.style == 1) {
+                          pixelTop(graphics, mc, number, time, gold);
+                      } else {
+                          simpleTop(graphics, mc, number, time, gold);
+                      }
+                      drawShield(graphics, mc);
+                      drawPunch(graphics, mc);
+                      drawReset(graphics, mc);
+                  });
+                  ScreenEvents.AFTER_INIT.register((mc, screen, width, height) -> {
+                      if (screen instanceof PauseScreen) {
+                          Screens.getWidgets(screen).add(Button.builder(Component.literal("Parkour Live"),
+                                          b -> Minecraft.getInstance().gui.setScreen(new SettingsScreen(screen)))
+                                  .bounds(4, 4, 90, 20).build());
+                      }
+                  });
+              }
+
+              // Layar hitung mundur reset: foto gift, pengirim, angka, dan SAVE ME
+              private static void drawReset(net.minecraft.client.gui.GuiGraphicsExtractor g, Minecraft mc) {
+                  int seconds = ParkourLive.resetSeconds;
+                  if (seconds <= 0) return;
+                  int cx = g.guiWidth() / 2, top = g.guiHeight() / 2 - 70;
+                  if (!GiftImages.draw(g, ParkourLive.resetGift, cx - 16, top, 32)) {
+                      g.item(stack(Items.CLOCK), cx - 8, top + 8);
+                  }
+                  big(g, mc, "RESET PARKOUR!", cx, top + 36, 0xFFFF3030);
+                  if (!ParkourLive.resetBy.isEmpty()) {
+                      String by = "By " + ParkourLive.resetBy;
+                      g.text(mc.font, by, cx - mc.font.width(by) / 2, top + 56, 0xFFFFFF55);
+                  }
+                  big(g, mc, String.valueOf(seconds), cx, top + 70, 0xFFFFFFFF);
+                  int half = mc.font.width("SAVE ME") / 2 + 22;
+                  g.fill(cx - half, top + 92, cx + half, top + 110, 0xB0000000);
+                  g.text(mc.font, "SAVE ME", cx - mc.font.width("SAVE ME") / 2, top + 97, 0xFF55FFFF);
+                  for (int x : new int[] {cx - half + 2, cx + half - 18}) {
+                      if (!GiftImages.draw(g, ParkourLive.saveGift, x, top + 93, 16)) {
+                          g.item(stack(Items.TOTEM_OF_UNDYING), x, top + 93);
+                      }
+                  }
+              }
+
+              private static void big(net.minecraft.client.gui.GuiGraphicsExtractor g, Minecraft mc, String text, int cx, int y, int color) {
+                  g.pose().pushMatrix();
+                  g.pose().translate(cx, y);
+                  g.pose().scale(2f, 2f);
+                  g.text(mc.font, text, -mc.font.width(text) / 2, 0, color);
+                  g.pose().popMatrix();
+              }
+
+              // ItemStack dibuat sekali saja, bukan setiap frame
+              private static final java.util.Map<net.minecraft.world.item.Item, ItemStack> STACKS = new java.util.HashMap<>();
+              private static int shownLevel = -1;
+              private static long levelChangedAt;
+
+              static ItemStack stack(net.minecraft.world.item.Item item) {
+                  return STACKS.computeIfAbsent(item, ItemStack::new);
+              }
+
+              // Kotak gelap dengan bingkai berwarna
+              private static void panel(net.minecraft.client.gui.GuiGraphicsExtractor g, int x, int y, int w, int h, int border) {
+                  g.fill(x + 1, y, x + w - 1, y + h, 0xC0101018);
+                  g.fill(x + 1, y, x + w - 1, y + 1, border);
+                  g.fill(x + 1, y + h - 1, x + w - 1, y + h, border);
+                  g.fill(x, y + 1, x + 1, y + h - 1, border);
+                  g.fill(x + w - 1, y + 1, x + w, y + h - 1, border);
+              }
+
+              // Gaya Simpel: "LEVEL 89/100" dengan garis emas, timer kecil di kanan
+              private static void simpleTop(net.minecraft.client.gui.GuiGraphicsExtractor g, Minecraft mc, int number, String time, int gold) {
+                  String title = "LEVEL " + number + "/100";
+                  int w = mc.font.width(title) * 2 + 12;
+                  int x = (g.guiWidth() - w) / 2 + ParkourLive.hudX[0];
+                  int y = 4 + ParkourLive.hudY[0];
+                  g.fill(x, y, x + w, y + 28, 0x90000000);
+                  scaled(g, mc, title, x + 6, y + 4, 0xFFFFFFFF);
+                  g.fill(x + 6, y + 22, x + w - 6, y + 25, 0xFF404040);
+                  g.fill(x + 6, y + 22, x + 6 + (w - 12) * number / 100, y + 25, gold);
+                  int tw = mc.font.width(time) + 12;
+                  int tx = (g.guiWidth() + w) / 2 + 4 + ParkourLive.hudX[1];
+                  int ty = 4 + ParkourLive.hudY[1];
+                  g.fill(tx, ty, tx + tw, ty + 16, 0x90000000);
+                  g.text(mc.font, time, tx + 6, ty + 4, 0xFFFFFFFF);
+              }
+
+              // Gaya Pixel: kotak LEVEL berbingkai emas, bar 10 ruas, dan kotak TIME ungu di kiri
+              private static void pixelTop(net.minecraft.client.gui.GuiGraphicsExtractor g, Minecraft mc, int number, String time, int gold) {
+                  int w = 154;
+                  int x = (g.guiWidth() - w) / 2 + ParkourLive.hudX[0];
+                  int y = 4 + ParkourLive.hudY[0];
+                  panel(g, x, y, w, 42, gold);
+                  panel(g, x + 2, y + 2, w - 4, 38, 0xFF806010);
+                  int labelWidth = mc.font.width("LEVEL");
+                  int left = x + (w - labelWidth) / 2;
+                  g.text(mc.font, "LEVEL", left, y + 5, gold);
+                  g.fill(x + 12, y + 8, left - 5, y + 9, 0xFF806010);
+                  g.fill(left + labelWidth + 5, y + 8, x + w - 12, y + 9, 0xFF806010);
+                  String big = String.valueOf(number);
+                  int total = mc.font.width(big) * 2 + 4 + mc.font.width("/ 100");
+                  int start = x + (w - total) / 2;
+                  scaled(g, mc, big, start, y + 15, 0xFFFFD84A);
+                  g.text(mc.font, "/ 100", start + mc.font.width(big) * 2 + 4, y + 22, 0xFFA0A0A8);
+                  for (int i = 0; i < 10; i++) {
+                      int sx = x + 8 + i * 14;
+                      g.fill(sx, y + 34, sx + 12, y + 37, number >= (i + 1) * 10 ? 0xFFFFC020 : 0xFF3A3A44);
+                  }
+                  String label = "TIME " + time;
+                  int tw = mc.font.width(label) + 14;
+                  int tx = x - tw - 8 + ParkourLive.hudX[1] - ParkourLive.hudX[0];
+                  int ty = 4 + ParkourLive.hudY[1];
+                  panel(g, tx, ty, tw, 18, 0xFF9C6CFF);
+                  g.text(mc.font, "TIME", tx + 7, ty + 5, 0xFFB794FF);
+                  g.text(mc.font, time, tx + 7 + mc.font.width("TIME "), ty + 5, 0xFFFFFFFF);
+              }
+
+              private static void scaled(net.minecraft.client.gui.GuiGraphicsExtractor g, Minecraft mc, String text, int x, int y, int color) {
+                  g.pose().pushMatrix();
+                  g.pose().translate(x, y);
+                  g.pose().scale(2f, 2f);
+                  g.text(mc.font, text, 0, 0, color);
+                  g.pose().popMatrix();
+              }
+
+              // Lencana di bawah level: berbingkai pada gaya Pixel, polos pada gaya Simpel
+              private static void badge(net.minecraft.client.gui.GuiGraphicsExtractor g, int x, int y, int w, int border) {
+                  if (ParkourLive.style == 1) {
+                      panel(g, x, y, w, 16, border);
+                  } else {
+                      g.fill(x, y, x + w, y + 16, 0x90000000);
+                  }
+              }
+
+              private static void drawShield(net.minecraft.client.gui.GuiGraphicsExtractor g, Minecraft mc) {
+                  String text = "SHIELD " + ParkourLive.shield + (ParkourLive.shield >= 10 ? " MAX" : "");
+                  int w = mc.font.width(text) + 28;
+                  int x = (g.guiWidth() - w) / 2 + ParkourLive.hudX[2];
+                  int y = (ParkourLive.style == 1 ? 68 : 56) + ParkourLive.hudY[2];
+                  badge(g, x, y, w, 0xFF55FFFF);
+                  g.item(stack(Items.SHIELD), x + 3, y);
+                  g.text(mc.font, text, x + 22, y + 4, 0xFF55FFFF);
+              }
+              // Lencana PUNCH ON/OFF, nama pengirim, dan sarung tinju merah saat memukul
+              private static void drawPunch(net.minecraft.client.gui.GuiGraphicsExtractor g, Minecraft mc) {
+                  int width = g.guiWidth(), height = g.guiHeight();
+                  long now = System.currentTimeMillis();
+                  ItemStack icon = stack(Items.REDSTONE);
+
+                  boolean pixel = ParkourLive.style == 1;
+                  String state = ParkourLive.punchOn ? "ON" : "OFF";
+                  String name0 = pixel ? "PUNCH - " : "PUNCH ";
+                  int color = ParkourLive.punchOn ? 0xFF55FF55 : 0xFFFF5555;
+                  int w = mc.font.width(name0 + state) + 28;
+                  int x = (width - w) / 2 + ParkourLive.hudX[3];
+                  int badgeY = (pixel ? 49 : 36) + ParkourLive.hudY[3];
+                  badge(g, x, badgeY, w, color);
+                  if (pixel) {
+                      g.text(mc.font, ">>", x + 6, badgeY + 4, 0xFFFFD84A);
+                  } else {
+                      g.item(icon, x + 3, badgeY);
+                  }
+                  g.text(mc.font, name0, x + 22, badgeY + 4, 0xFFFFFFFF);
+                  g.text(mc.font, state, x + 22 + mc.font.width(name0), badgeY + 4, color);
+                  // Tidak ada sarung tinju 2D di HUD; animasi punch tampil sebagai partikel 3D di dunia.
+
+                  if (now - ParkourLive.popupAt < 2500) {
+                      String name = ParkourLive.popupName.isEmpty() ? "" : ParkourLive.popupName + " ";
+                      int total = 18 + mc.font.width(name + ParkourLive.popupText) + 8;
+                      long shown = now - ParkourLive.popupAt;
+                      // Meluncur naik saat muncul
+                      int left = (width - total) / 2, y = height - 74 + (int) Math.max(0, (200 - shown) / 8);
+                      panel(g, left, y, total, 18, 0xFFFFC020);
+                      String action = ParkourLive.popupAction;
+                      if (!GiftImages.draw(g, ParkourLive.popupGift, left + 2, y + 1, 16)) {
+                          g.item(action.startsWith("punch") ? icon : stack(action.startsWith("naik") ? Items.EMERALD
+                                  : action.startsWith("turun") ? Items.GUNPOWDER : Items.NETHER_STAR), left + 2, y + 1);
+                      }
+                      g.text(mc.font, name, left + 20, y + 5, 0xFFFFFF55);
+                      g.text(mc.font, ParkourLive.popupText, left + 20 + mc.font.width(name), y + 5, 0xFFFFFFFF);
+                  }
+              }
+          }
+          EOF
+          cat > parkourlive/src/main/java/com/parkourlive/GiftImages.java <<'EOF'
+          package com.parkourlive;
+
+          import com.mojang.blaze3d.platform.NativeImage;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.GuiGraphicsExtractor;
+          import net.minecraft.client.renderer.RenderPipelines;
+          import net.minecraft.client.renderer.texture.DynamicTexture;
+          import net.minecraft.resources.Identifier;
+
+          import java.net.URI;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.concurrent.ConcurrentHashMap;
+
+          /** Mengunduh foto gift sekali saja lalu menggambarnya di layar. */
+          final class GiftImages {
+              private record Picture(Identifier id, int width, int height) { }
+
+              private static final Map<String, Picture> READY = new ConcurrentHashMap<>();
+              private static final Set<String> REQUESTED = ConcurrentHashMap.newKeySet();
+              private static int count;
+
+              // false = foto belum ada, pemanggil menggambar ikon biasa
+              static boolean draw(GuiGraphicsExtractor g, String gift, int x, int y, int size) {
+                  String key = gift.toLowerCase(Locale.ROOT);
+                  Picture p = READY.get(key);
+                  if (p != null) {
+                      g.blit(RenderPipelines.GUI_TEXTURED, p.id(), x, y, 0f, 0f, size, size,
+                              p.width(), p.height(), p.width(), p.height());
+                      return true;
+                  }
+                  String url = ParkourLive.giftUrls.get(key);
+                  if (url != null && REQUESTED.add(url)) download(key, url);
+                  return false;
+              }
+
+              private static void download(String key, String url) {
+                  Thread thread = new Thread(() -> {
+                      try (var in = URI.create(url).toURL().openStream()) {
+                          NativeImage image = NativeImage.read(in);
+                          Minecraft mc = Minecraft.getInstance();
+                          mc.execute(() -> {
+                              Identifier id = Identifier.fromNamespaceAndPath("parkourlive", "gift/" + count++);
+                              mc.getTextureManager().register(id, new DynamicTexture(id::toString, image));
+                              READY.put(key, new Picture(id, image.getWidth(), image.getHeight()));
+                          });
+                      } catch (Exception e) {
+                          System.err.println("[ParkourLive] Foto gift gagal dimuat: " + e);
+                      }
+                  }, "parkourlive-gambar");
+                  thread.setDaemon(true);
+                  thread.start();
+              }
+          }
+          EOF
+          cat > parkourlive/src/main/java/com/parkourlive/HudScreen.java <<'EOF'
+          package com.parkourlive;
+
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.components.Button;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.network.chat.Component;
+
+          /** Geser posisi level, timer, shield, dan punch dengan tombol panah. */
+          public class HudScreen extends Screen {
+              private static final String[] NAMES = {"Level", "Timer", "Shield", "Punch"};
+              private static int selected;
+              private final Screen parent;
+
+              public HudScreen(Screen parent) {
+                  super(Component.literal("Atur Posisi HUD"));
+                  this.parent = parent;
+              }
+
+              @Override
+              protected void init() {
+                  int cx = width / 2, y = height / 2 - 30;
+                  button(cx - 75, y, 150, "Geser: " + NAMES[selected], b -> {
+                      selected = (selected + 1) % NAMES.length;
+                      b.setMessage(Component.literal("Geser: " + NAMES[selected]));
+                  });
+                  button(cx - 25, y + 24, 50, "Atas", b -> move(0, -8));
+                  button(cx - 77, y + 48, 50, "Kiri", b -> move(-8, 0));
+                  button(cx + 27, y + 48, 50, "Kanan", b -> move(8, 0));
+                  button(cx - 25, y + 72, 50, "Bawah", b -> move(0, 8));
+                  button(cx - 75, y + 100, 150, "Posisi Awal", b -> {
+                      ParkourLive.hudX[selected] = 0;
+                      ParkourLive.hudY[selected] = 0;
+                      move(0, 0);
+                  });
+                  button(cx - 75, y + 148, 150, styleName(), b -> {
+                      ParkourLive.style = 1 - ParkourLive.style;
+                      ParkourLive.instance.set("style", String.valueOf(ParkourLive.style));
+                      b.setMessage(Component.literal(styleName()));
+                  });
+                  button(cx - 75, y + 124, 150, "Selesai", b -> onClose());
+              }
+
+              private static String styleName() {
+                  return "Gaya UI: " + (ParkourLive.style == 1 ? "Pixel" : "Simpel");
+              }
+
+              private void move(int dx, int dy) {
+                  ParkourLive.hudX[selected] += dx;
+                  ParkourLive.hudY[selected] += dy;
+                  ParkourLive.instance.set("hud.x" + selected, String.valueOf(ParkourLive.hudX[selected]));
+                  ParkourLive.instance.set("hud.y" + selected, String.valueOf(ParkourLive.hudY[selected]));
+              }
+
+              private void button(int x, int y, int w, String text, Button.OnPress action) {
+                  addRenderableWidget(Button.builder(Component.literal(text), action).bounds(x, y, w, 20).build());
+              }
+
+              @Override
+              public void onClose() {
+                  Minecraft.getInstance().gui.setScreen(parent);
+              }
+          }
+          EOF
+          cat > parkourlive/src/main/java/com/parkourlive/SettingsScreen.java <<'EOF'
+          package com.parkourlive;
+
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.components.Button;
+          import net.minecraft.client.gui.components.EditBox;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.network.chat.Component;
+
+          import java.util.List;
+
+          public class SettingsScreen extends Screen {
+              private static final int ROWS = 5;
+              private static int tab;
+              private static int page;
+              private static final String[] PRESETS = {"rose", "tiktok", "gg", "ice cream cone", "finger heart", "rosa",
+                      "perfume", "doughnut", "friendship necklace", "watermelon love", "cap", "hat and mustache", "love you",
+                      "confetti", "hand heart", "mishka bear", "hand hearts", "money gun", "swan", "galaxy", "whale diving",
+                      "lion", "tiktok universe", "*"};
+              // null = tidak memilih, "" = tambah gift baru, selain itu = gift yang diganti
+              private String picking;
+
+              private final Screen parent;
+              private EditBox username;
+              private EditBox giftName;
+              private Button status;
+
+              public SettingsScreen(Screen parent) {
+                  super(Component.literal("Parkour Live"));
+                  this.parent = parent;
+              }
+
+              private long openedAt = System.currentTimeMillis();
+              private final java.util.Map<net.minecraft.client.gui.components.AbstractWidget, Integer> baseY = new java.util.IdentityHashMap<>();
+
+              private int panel() {
+                  return Math.min(width - 10, 320);
+              }
+
+              private int left() {
+                  return (width - panel()) / 2;
+              }
+
+              @Override
+              protected void init() {
+                  ParkourLive mod = ParkourLive.instance;
+                  baseY.clear();
+                  int w = panel();
+                  int x = left();
+                  String[] tabs = {"Koneksi", "Gift", "Level", "Combat"};
+                  for (int i = 0; i < tabs.length; i++) {
+                      int n = i;
+                      button(x + i * (w / 4), 4, w / 4 - 2, tabs[i], b -> {
+                          tab = n;
+                          picking = null;
+                          openedAt = System.currentTimeMillis();
+                          rebuildWidgets();
+                      }).active = tab != i;
+                  }
+                  status = null;
+                  if (tab == 0) connectionTab(mod, x, w);
+                  else if (tab == 1 && picking != null) picker(mod, x, w);
+                  else if (tab == 1) giftTab(mod, x, w);
+                  else if (tab == 2) levelTab(mod, x, w);
+                  else combatTab(mod, x, w);
+                  button(x, 232, w, "Selesai", b -> onClose());
+              }
+
+              private void connectionTab(ParkourLive mod, int x, int w) {
+                  status = button(x, 28, w, ParkourLive.status, b -> { });
+                  status.active = false;
+                  String typed = username == null ? mod.get("username") : username.getValue();
+                  username = new EditBox(font, x, 52, w, 20, Component.literal("Username TikTok"));
+                  username.setMaxLength(32);
+                  username.setValue(typed);
+                  addRenderableWidget(username);
+                  button(x, 76, w / 2 - 2, "Sambungkan", b -> mod.connectAs(username.getValue()));
+                  button(x + w / 2, 76, w / 2 - 2, "Putuskan", b -> mod.stopConnection());
+              }
+
+              private void giftTab(ParkourLive mod, int x, int w) {
+                  String typed = giftName == null ? "" : giftName.getValue();
+                  giftName = new EditBox(font, x, 28, w - 82, 20, Component.literal("Nama gift"));
+                  giftName.setMaxLength(40);
+                  giftName.setValue(typed);
+                  addRenderableWidget(giftName);
+                  button(x + w - 80, 28, 80, "+ Tambah", b -> {
+                      String typedName = giftName.getValue().trim().toLowerCase(java.util.Locale.ROOT);
+                      String name = typedName.equals("mawar") ? "rose" : typedName;
+                      if (name.isEmpty()) {
+                          picking = "";
+                          rebuildWidgets();
+                          return;
+                      }
+                      mod.set("gift." + name, "punch");
+                      giftName.setValue("");
+                      page = mod.gifts().indexOf(name) / ROWS;
+                      rebuildWidgets();
+                  });
+
+                  List<String> gifts = mod.gifts();
+                  int pages = Math.max(1, (gifts.size() + ROWS - 1) / ROWS);
+                  page = Math.max(0, Math.min(page, pages - 1));
+                  for (int i = 0; i < ROWS && page * ROWS + i < gifts.size(); i++) {
+                      String gift = gifts.get(page * ROWS + i);
+                      String key = "gift." + gift;
+                      int y = 52 + i * 22;
+                      int action = w - 20 - 90 - 20 - 20 - 32 - 20;
+                      button(x + 20, y, 88, gift, b -> {
+                          picking = gift;
+                          rebuildWidgets();
+                      });
+                      button(x + 110, y, 20, "<", b -> change(mod, key, -1));
+                      button(x + 130, y, action, Actions.ALL[Actions.index(mod.get(key))][1], b -> change(mod, key, 1));
+                      button(x + 130 + action, y, 20, ">", b -> change(mod, key, 1));
+                      button(x + 152 + action, y, 30, "Tes", b -> run(mod, mod.get(key) + "\n" + gift + "\nTes"));
+                      button(x + w - 20, y, 20, "X", b -> {
+                          mod.removeGift(gift);
+                          rebuildWidgets();
+                      });
+                  }
+                  button(x, 164, 60, "< Hal", b -> {
+                      page--;
+                      rebuildWidgets();
+                  });
+                  button(x + 62, 164, w - 124, "Halaman " + (page + 1) + "/" + pages, b -> { }).active = false;
+                  button(x + w - 60, 164, 60, "Hal >", b -> {
+                      page++;
+                      rebuildWidgets();
+                  });
+              }
+
+              private void picker(ParkourLive mod, int x, int w) {
+                  for (int i = 0; i < PRESETS.length; i++) {
+                      String name = PRESETS[i];
+                      button(x + (i % 3) * (w / 3), 28 + (i / 3) * 20, w / 3 - 2, name, b -> {
+                          String effect = picking.isEmpty() ? "punch" : mod.get("gift." + picking);
+                          if (!picking.isEmpty()) mod.removeGift(picking);
+                          mod.set("gift." + name, effect);
+                          picking = null;
+                          page = mod.gifts().indexOf(name) / ROWS;
+                          rebuildWidgets();
+                      });
+                  }
+              }
+
+              private void levelTab(ParkourLive mod, int x, int w) {
+                  int half = w / 2;
+                  String[] ids = {"savereset", "punch", "reset", "instan", "naik1", "turun1", "naik10", "turun10"};
+                  for (int i = 0; i < ids.length; i++) {
+                      String id = ids[i];
+                      String color = id.startsWith("naik") ? "§a" : id.startsWith("turun") ? "§c"
+                              : id.startsWith("reset") || id.equals("instan") ? "§e" : "§f";
+                          button(x + (i % 2) * half, 28 + (i / 2) * 24, half - 2, color + Actions.ALL[Actions.index(id)][1],
+                              b -> run(mod, id));
+                  }
+                  button(x, 124, half - 2, "Stop/Lanjut Timer", b -> run(mod, "timer"));
+                  button(x + half, 124, half - 2, "§6Set Finish di sini", b -> run(mod, "setfinish"));
+                  button(x, 148, w, "Punch: " + (ParkourLive.punchOn ? "ON" : "OFF"), b -> run(mod, "togglepunch"));
+                  button(x, 170, w, "Gaya & Posisi HUD", b -> Minecraft.getInstance().gui.setScreen(new HudScreen(this)));
+              }
+
+              private void combatTab(ParkourLive mod, int x, int w) {
+                  int freeze = Math.max(1, Math.min(60, readInt(mod, "freeze.seconds", 5)));
+                  double power = readDouble(mod, "punch.strength", 1.3);
+                  button(x, 30, w, "Bekukan Semua Pemain Sekarang", b -> run(mod, "freeze"));
+                  button(x, 54, 52, "−", b -> {
+                      mod.set("freeze.seconds", String.valueOf(Math.max(1, ParkourLive.freezeSeconds - 1)));
+                      rebuildWidgets();
+                  });
+                  Button freezeLabel = button(x + 56, 54, w - 112, "Durasi Freeze: " + freeze + " detik", b -> { });
+                  freezeLabel.active = false;
+                  button(x + w - 52, 54, 52, "+", b -> {
+                      mod.set("freeze.seconds", String.valueOf(Math.min(60, ParkourLive.freezeSeconds + 1)));
+                      rebuildWidgets();
+                  });
+                  button(x, 82, w, "Punch: " + (ParkourLive.punchOn ? "ON" : "OFF"), b -> {
+                      boolean next = !ParkourLive.punchOn;
+                      mod.set("punch", next ? "on" : "off");
+                      ParkourLive.punchOn = next;
+                      rebuildWidgets();
+                  });
+                  button(x, 106, 52, "−", b -> {
+                      double next = Math.max(0.2, Math.round((ParkourLive.punchStrength - 0.2) * 10.0) / 10.0);
+                      mod.set("punch.strength", String.format(java.util.Locale.ROOT, "%.1f", next));
+                      rebuildWidgets();
+                  });
+                  Button powerLabel = button(x + 56, 106, w - 112,
+                          "Kekuatan Punch: " + String.format(java.util.Locale.ROOT, "%.1fx", power), b -> { });
+                  powerLabel.active = false;
+                  button(x + w - 52, 106, 52, "+", b -> {
+                      double next = Math.min(5.0, Math.round((ParkourLive.punchStrength + 0.2) * 10.0) / 10.0);
+                      mod.set("punch.strength", String.format(java.util.Locale.ROOT, "%.1f", next));
+                      rebuildWidgets();
+                  });
+                  button(x, 134, w, "Animasi Punch 3D: " + (ParkourLive.punch3dEnabled ? "ON" : "OFF"), b -> {
+                      mod.set("punch.3d", ParkourLive.punch3dEnabled ? "off" : "on");
+                      rebuildWidgets();
+                  });
+                  button(x, 158, w, "Shockwave 3D (dorong area)", b -> run(mod, "shockwave"));
+                  button(x, 182, w, "Gaya & Posisi HUD", b -> Minecraft.getInstance().gui.setScreen(new HudScreen(this)));
+              }
+
+              private static int readInt(ParkourLive mod, String key, int fallback) {
+                  try { return Integer.parseInt(mod.get(key)); }
+                  catch (NumberFormatException e) { return fallback; }
+              }
+
+              private static double readDouble(ParkourLive mod, String key, double fallback) {
+                  try { return Double.parseDouble(mod.get(key)); }
+                  catch (NumberFormatException e) { return fallback; }
+              }
+
+              private void change(ParkourLive mod, String key, int step) {
+                  int n = Actions.ALL.length;
+                  mod.set(key, Actions.ALL[(Actions.index(mod.get(key)) + step + n) % n][0]);
+                  rebuildWidgets();
+              }
+
+              private void run(ParkourLive mod, String action) {
+                  mod.queue(action);
+                  Minecraft.getInstance().gui.setScreen(null);
+              }
+
+              private Button button(int x, int y, int w, String text, Button.OnPress action) {
+                  return addRenderableWidget(Button.builder(Component.literal(text), action).bounds(x, y, w, 20).build());
+              }
+
+              @Override
+              public void extractRenderState(net.minecraft.client.gui.GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+                  long age = System.currentTimeMillis() - openedAt;
+                  float left01 = 1f - Math.min(1f, age / 280f);
+                  int slide = Math.round(left01 * left01 * 60);
+                  for (var child : children()) {
+                      if (child instanceof net.minecraft.client.gui.components.AbstractWidget widget) {
+                          widget.setY(baseY.computeIfAbsent(widget, k -> widget.getY()) + slide);
+                      }
+                  }
+                  int x = left() - 6, w = panel() + 12;
+                  g.fill(x, slide, x + w, 258 + slide, 0xD0101018);
+                  g.fill(x, slide, x + w, slide + 1, 0xFFFFC020);
+                  g.fill(x, 257 + slide, x + w, 258 + slide, 0xFFFFC020);
+                  // Kilau yang berjalan di garis atas dan bawah
+                  int shine = (int) (System.currentTimeMillis() / 6 % (w + 60)) - 60;
+                  int from = x + Math.max(0, shine), to = x + Math.min(w, shine + 60);
+                  if (to > from) {
+                      g.fill(from, slide, to, slide + 2, 0xFFFFFFFF);
+                      g.fill(x + w - (to - x), 256 + slide, x + w - (from - x), 258 + slide, 0xFFFFFFFF);
+                  }
+                  int glow = 160 + (int) (95 * (Math.sin(System.currentTimeMillis() / 300.0) + 1) / 2);
+                  String credit = "PARKOUR LIVE  -  mod by Zyanxiters";
+                  g.text(font, credit, x + (w - font.width(credit)) / 2, 243 + slide, 0xFF000000 | glow << 16 | (glow * 3 / 4) << 8 | 0x20);
+                  super.extractRenderState(g, mouseX, mouseY, delta);
+                  drawGiftPictures(g, slide);
+              }
+
+              // Foto gift di samping namanya; sebelum foto ada, dipakai ikon aksinya
+              private void drawGiftPictures(net.minecraft.client.gui.GuiGraphicsExtractor g, int slide) {
+                  if (tab != 1) return;
+                  int x = left(), w = panel();
+                  if (picking != null) {
+                      for (int i = 0; i < PRESETS.length; i++) {
+                          GiftImages.draw(g, PRESETS[i], x + (i % 3) * (w / 3) + 2, 30 + (i / 3) * 20 + slide, 16);
+                      }
+                      return;
+                  }
+                  ParkourLive mod = ParkourLive.instance;
+                  List<String> gifts = mod.gifts();
+                  for (int i = 0; i < ROWS && page * ROWS + i < gifts.size(); i++) {
+                      String gift = gifts.get(page * ROWS + i);
+                      int y = 54 + i * 22 + slide;
+                      if (GiftImages.draw(g, gift, x + 1, y, 16)) continue;
+                      String action = mod.get("gift." + gift);
+                      g.item(ParkourLiveClient.stack(action.startsWith("naik") ? net.minecraft.world.item.Items.EMERALD
+                              : action.startsWith("turun") ? net.minecraft.world.item.Items.GUNPOWDER
+                              : action.startsWith("reset") || action.equals("instan") ? net.minecraft.world.item.Items.CLOCK
+                              : action.startsWith("punch") || action.equals("togglepunch") ? net.minecraft.world.item.Items.REDSTONE
+                              : net.minecraft.world.item.Items.NETHER_STAR), x + 1, y);
+                  }
+              }
+
+              @Override
+              public void tick() {
+                  if (status != null) status.setMessage(Component.literal(ParkourLive.status));
+              }
+
+              @Override
+              public void onClose() {
+                  Minecraft.getInstance().gui.setScreen(parent);
+              }
+          }
+          EOF
+          cat > parkourlive/src/main/resources/fabric.mod.json <<'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "parkourlive",
+            "version": "2.8.0",
+            "name": "Parkour Live",
+            "environment": "*",
+            "entrypoints": { "main": ["com.parkourlive.ParkourLive"], "client": ["com.parkourlive.ParkourLiveClient"] },
+            "depends": {
+              "fabricloader": ">=0.19.0",
+              "minecraft": "~26.2",
+              "java": ">=25",
+              "fabric-api": "*"
+            }
+          }
+          EOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.1'
+      - name: Build mod
+        working-directory: parkourlive
+        run: |
+          set -o pipefail
+          gradle build 2>&1 | tee build.log
+      - name: Cek library TikTok ada di dalam mod
+        run: unzip -l parkourlive/build/libs/*.jar | grep 'io/github/jwdeveloper/tiktok/TikTokLive.class'
+      - name: Tulis error ke halaman Summary
+        if: failure()
+        run: |
+          {
+            echo '## Error build'
+            echo '```'
+            grep -E -A4 'error:|went wrong|Could not' parkourlive/build.log | head -n 40 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Daftar kelas TikTok (hanya jika gagal)
+        if: failure()
+        run: |
+          {
+            echo '## Kelas TikTok'
+            echo '```'
+            find ~/.gradle -name '*.jar' -path '*jwdeveloper*' -exec unzip -Z1 {} \; | grep -E '/(TikTokLive|LiveClient)\.class$' || echo 'tidak ditemukan'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parkourlive-mod
+          path: parkourlive/build/libs/*.jar
